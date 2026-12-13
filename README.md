@@ -107,6 +107,40 @@ adivinando endpoints contra cuentas reales** y mantener la carga manual en
 Movimientos de Cuenta" queda en el script sin usarse, por si en algún
 momento se retoma con acceso a la documentación oficial.
 
+## v3.51 — Faltaba BA.CD en Equivalencias (compras de BAC de diciembre mal valuadas)
+
+Reportado por Maki después de comprar BAC (Bank of America) siguiendo
+el pick de su asesora: "revisa mi monitor porque si compré BAC, fijate
+porque puede que se llame BA.C". Confirmado en Movimientos: compró
+`BA.C` varias veces (2, 3, 4 y 10/12) y además `BA.CD` (10/12, 10
+unidades a USD 12,12) — el "D" es la variante en dólares, mismo patrón
+que cualquier otro CEDEAR.
+
+**El problema**: `BA.CD` no estaba en Equivalencias. Al operarse por
+primera vez, quedó una fila vacía (sin `Ticker_Base`, sin `Moneda_Op`,
+sin nada) — el mecanismo que agrega una fila placeholder para tickers
+nuevos sin clasificar, el mismo que ya vimos con TSM. Con esa fila
+vacía, la regla general de moneda (v3.40) no encuentra nada en
+Equivalencias para `BA.CD` y cae al respaldo de "Tipo Cuenta" — que
+para esa fila dice "Pesos" — así que el monto real en dólares
+(USD 121,20) se dividía por el MEP de nuevo, subestimando el costo de
+esas 10 unidades por un factor de ~1.650.
+
+**Confirmado contra IOL** (BCBA, t0, 11/12/2026): BA.CD cotiza a
+USD 12,11-12,27 — es la variante en dólares, como se sospechaba.
+
+**Fix de código**: agregada la fila `BA.CD` al seed de
+`poblarEquivalencias()`, con `Ticker_Base=BA.C` (la misma base que su
+hermana en pesos), `Moneda_Op=USD`.
+
+**⚠️ Acción manual en tu hoja**: la fila vacía de `BA.CD` ya existe en
+tu Equivalencias real, así que `poblarEquivalencias()` no la va a pisar
+sola (nunca pisa una fila que ya existe, aunque esté vacía). Dos
+opciones: borrar esa fila entera para que el próximo "Actualizar Todo"
+la reponga bien desde el seed, o completarla a mano con
+`Ticker_Base=BA.C`, `Ticker_NYSE=BAC`, `Nombre=Bank of America (USD)`,
+`Moneda_Op=USD`, `Clase=Renta Variable`, `Tipo=CEDEAR`.
+
 ## v3.50 — El benchmark SPY seguía fallando después de v3.49
 
 Reportado con una captura: "No está funcionando" — Portfolio mostraba

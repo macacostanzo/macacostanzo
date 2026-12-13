@@ -1,8 +1,18 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║         MONITOR DE INVERSIONES IOL — v3.50                   ║
+ * ║         MONITOR DE INVERSIONES IOL — v3.51                   ║
  * ║         Google Apps Script                                    ║
  * ╠══════════════════════════════════════════════════════════════╣
+ * ║  CAMBIOS v3.51 (falta BA.CD en Equivalencias):                  ║
+ * ║  - Reportado por Maki: compró BAC (Bank of America) en          ║
+ * ║    diciembre, parte como BA.C y parte como BA.CD — pero BA.CD    ║
+ * ║    no estaba en Equivalencias, quedó agregada una fila vacía al  ║
+ * ║    operarse por primera vez. Sin moneda cargada, esa compra      ║
+ * ║    caía al fallback de Tipo Cuenta (dice "Pesos") y el monto en  ║
+ * ║    USD real se dividía por el MEP de más, subestimando el costo. ║
+ * ║    Confirmado en IOL (BCBA, t0): BA.CD cotiza en USD. Agregada   ║
+ * ║    al seed — pero la fila vacía YA existente en cada planilla no ║
+ * ║    se pisa sola, hay que completarla a mano (ver README).        ║
  * ║  CAMBIOS v3.50 (benchmark SPY seguía fallando tras v3.49):      ║
  * ║  - "Sin datos (falta cotización histórica)" seguía apareciendo  ║
  * ║    con solo ~15 pedidos a GOOGLEFINANCE, en fechas hábiles de    ║
@@ -4429,6 +4439,14 @@ function poblarEquivalencias() {
     ['AUY','AUY','AUY','Yamana Gold (fusionada con PAAS)','ARS','Renta Variable','CEDEAR','','NYSE'],
     ['AVGO','AVGO','AVGO','Broadcom Inc.','ARS','Renta Variable','CEDEAR','','NASDAQ'],
     ['BABAD','BABA','BABA','Alibaba Group (USD)','USD','Renta Variable','CEDEAR','','NYSE'],
+    // v3.51: BA.CD (Bank of America USD) — confirmado en IOL (BCBA, t0) que
+    // cotiza en USD (~12,1-12,3 al 11/12/2026). Faltaba del todo en
+    // Equivalencias: quedó una fila vacía (sin tickerBase/moneda/clase) al
+    // operarse por primera vez el 10/12/2026, y con la fila vacía la regla
+    // general de moneda (v3.40) caía al fallback de Tipo Cuenta — que para
+    // esa fila dice "Pesos" — dividiendo el monto en USD por el MEP de más
+    // y subestimando el costo ~1650 veces.
+    ['BA.CD','BA.C','BAC','Bank of America (USD)','USD','Renta Variable','CEDEAR','','NYSE'],
     ['BB','BB','BB','BlackBerry Ltd.','ARS','Renta Variable','CEDEAR','','NYSE'],
     ['BBAR','BBAR','','Banco Francés (BBVA)','ARS','Renta Variable','Accion','',''],
     ['BBD','BBD','BBD','Banco Bradesco ADR','ARS','Renta Variable','CEDEAR','','NYSE'],
