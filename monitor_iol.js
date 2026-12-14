@@ -1,8 +1,25 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║         MONITOR DE INVERSIONES IOL — v3.51                   ║
+ * ║         MONITOR DE INVERSIONES IOL — v3.52                   ║
  * ║         Google Apps Script                                    ║
  * ╠══════════════════════════════════════════════════════════════╣
+ * ║  CAMBIOS v3.52 (fix: Derechos de Mercado sumados como USD):     ║
+ * ║  - Reportado por Maki: TLCTO mostraba TIR de -14% en Renta_Fija ║
+ * ║    (y el Precio Promedio salía inflado a USD 119,2 en vez de    ║
+ * ║    los USD 103,2 reales de IOL). Causa: la compra de TLCTD del   ║
+ * ║    23/1/2026 vino partida en el export de Movimientos en dos    ║
+ * ║    filas — la principal (comisión USD 5,16 incluida) y una      ║
+ * ║    aparte solo con "Otros Imp." (Derechos de Mercado, $74,82).  ║
+ * ║    Confirmado con el comprobante real de IOL: esos $74,82 son   ║
+ * ║    PESOS, pero la fila venía etiquetada "Inversión Argentina    ║
+ * ║    Dólares" y se sumaban crudos como si fueran USD 74,82 (en    ║
+ * ║    vez de ~USD 0,05 al convertir por el MEP del día) — inflando ║
+ * ║    el costo ~14% en esa compra. Afectaba a 13 de 19 ONs de Maki ║
+ * ║    (todas las que tuvieron una fila de Derechos de Mercado      ║
+ * ║    separada en una compra en USD). Ahora: una fila secundaria   ║
+ * ║    sin Comisión ni IVA propios (solo "Otros Imp.") se trata     ║
+ * ║    siempre como pesos y se convierte por MEP antes de sumarla,  ║
+ * ║    si la operación principal es en USD.                         ║
  * ║  CAMBIOS v3.51 (falta BA.CD en Equivalencias):                  ║
  * ║  - Reportado por Maki: compró BAC (Bank of America) en          ║
  * ║    diciembre, parte como BA.C y parte como BA.CD — pero BA.CD    ║
@@ -2141,6 +2158,9 @@ for (let i = 0; i < Math.min(raw.length, 10); i++) {
     estado:   col('Est'),
     cantidad: col('Cant'),
     precio:   col('Precio'),
+    comis:    col('Comis'),
+    ivaCom:   col('Iva Com'),
+    otrosImp: col('Otros Imp'),
     monto:    col('Monto'),
     cuenta:   col('Tipo Cuenta'),
   };
@@ -2194,13 +2214,6 @@ for (let i = 0; i < Math.min(raw.length, 10); i++) {
       else if (cantF === cantMain && Math.abs(_num(f[C.monto])) > Math.abs(_num(filaMain[C.monto]))) filaMain = f;
     });
 
-    const montoMain   = Math.abs(_num(filaMain[C.monto]));
-    const montoTotal  = candidatas.reduce((s, f) => {
-      if (f === filaMain) return s + _num(f[C.monto]);
-      const esComision = montoMain > 0 && Math.abs(_num(f[C.monto])) / montoMain <= UMBRAL_COMISION;
-      return esComision ? s + _num(f[C.monto]) : s;
-    }, 0);
-
     const estado = String(filaMain[C.estado] || '');
     if (!estado.includes('Terminada')) return;
 
@@ -2210,7 +2223,6 @@ for (let i = 0; i < Math.min(raw.length, 10); i++) {
     const fecha     = _fmtFecha(filaMain[C.concert]);
     const cantidad  = _num(filaMain[C.cantidad]);
     const precio    = _num(filaMain[C.precio]);
-    const monto     = montoTotal;
     const cuentaTxt = String(filaMain[C.cuenta] || '');
     // v3.40: regla general de moneda (reemplaza las excepciones puntuales
     // de GD29/PBA25/BDC24 de v3.21/v3.23/v3.38 — validada contra los datos
@@ -2236,6 +2248,30 @@ for (let i = 0; i < Math.min(raw.length, 10); i++) {
       ? esUSDSufijoFila
       : (eqTicker ? eqTicker.moneda === 'USD' : (cuentaTxt.includes('Dolares') || cuentaTxt.includes('Dólares')));
     const mep       = _getCCL(fecha, mepMap);
+
+    const montoMain  = Math.abs(_num(filaMain[C.monto]));
+    const monto = candidatas.reduce((s, f) => {
+      if (f === filaMain) return s + _num(f[C.monto]);
+      const montoF = _num(f[C.monto]);
+      const esComision = montoMain > 0 && Math.abs(montoF) / montoMain <= UMBRAL_COMISION;
+      if (!esComision) return s;
+      // v3.52: "Derechos de Mercado" (columna "Otros Imp.") IOL SIEMPRE
+      // los cobra en pesos, aunque la operación principal sea en USD —
+      // el export los pone en una fila aparte con el mismo "Tipo Cuenta"
+      // que la operación (que puede decir "Dólares" sin que ese importe
+      // lo sea). Una fila secundaria sin Comisión ni IVA propios (solo
+      // "Otros Imp.") es ese caso: si la operación es en USD, hay que
+      // convertirla por el MEP del día en vez de sumarla cruda.
+      // Confirmado con comprobante real (Maki, TLCTD 23/1/2026): $74,82
+      // de Derechos de Mercado se sumaban como USD 74,82 en vez de los
+      // ~USD 0,05 reales, inflando el costo ~14% y arrastrando el TIR.
+      const esOtrosImpPuro = C.comis >= 0 && C.ivaCom >= 0 && C.otrosImp >= 0
+        && Math.abs(_num(f[C.comis])) < 0.01
+        && Math.abs(_num(f[C.ivaCom])) < 0.01
+        && Math.abs(Math.abs(montoF) - Math.abs(_num(f[C.otrosImp]))) < 0.01;
+      if (esOtrosImpPuro && esUSD && mep > 0) return s + (montoF / mep);
+      return s + montoF;
+    }, 0);
 
     let montoUSD = null;
     if (esUSD) {

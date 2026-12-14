@@ -107,6 +107,39 @@ adivinando endpoints contra cuentas reales** y mantener la carga manual en
 Movimientos de Cuenta" queda en el script sin usarse, por si en algún
 momento se retoma con acceso a la documentación oficial.
 
+## v3.52 — Derechos de Mercado sumados como USD (TIR de ONs infladas negativamente)
+
+Reportado por Maki: "TLCTO me da TIR de -14%, que raro". Confirmado contra
+la propia IOL (análisis de renta fija y comprobante de la operación) que no
+tenía sentido — y la causa terminó siendo otro caso de monedas mezcladas,
+no un problema de concentración ni de mercado.
+
+**El problema**: la compra de TLCTD del 23/1/2026 (500 nominales a
+USD 103,20) vino partida en el export de Movimientos en dos filas con el
+mismo Nro. de Mov.: la principal, con la comisión (USD 5,16) ya incluida
+en su Monto, y una segunda fila aparte solo con "Otros Imp." ($74,82).
+El comprobante real de la operación en IOL confirma que esos $74,82 son
+"Derechos de Mercado", cobrados **en pesos** — pero la fila venía
+etiquetada "Inversión Argentina Dólares" (como toda la operación, que sí
+es en USD), y el script sumaba ese monto crudo como si fueran USD 74,82
+en vez de convertirlo por el MEP del día (~USD 0,05 reales). Eso infló el
+costo de esa compra un ~14%, arrastrando el Precio Promedio (USD 119,20
+en la planilla vs. USD 103,20 real en IOL) y el TIR (-14% en vez de un
+número cercano a cero o positivo).
+
+No era solo TLCTO: comparando el Precio Promedio de la planilla contra el
+de IOL para las 19 ONs de Maki, **13 estaban infladas por este mismo
+patrón** (cualquier compra en USD que tuvo una fila de Derechos de
+Mercado separada) — CS47O, CS48O, IRCFO, IRCPO, TLCMO, TLCTO, VSCRO,
+VSCVO, YFCJO, YM34O, YM39O, YMCJO, YMCXO.
+
+**Fix de código**: en `procesarMovimientos()`, una fila secundaria del
+mismo Nro. de Mov. que no tiene Comisión ni IVA propios (solo "Otros
+Imp.") ahora se trata siempre como pesos, y si la operación principal es
+en USD, se convierte por el MEP del día antes de sumarla — en vez de
+sumarse cruda bajo el supuesto de que comparte la moneda de la fila
+principal.
+
 ## v3.51 — Faltaba BA.CD en Equivalencias (compras de BAC de diciembre mal valuadas)
 
 Reportado por Maki después de comprar BAC (Bank of America) siguiendo
