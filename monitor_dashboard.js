@@ -1,7 +1,14 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║         MONITOR CONSOLIDADO — Dashboard multi-cuenta          ║
- * ║         Google Apps Script — v1.0                              ║
+ * ║         Google Apps Script — v1.1                              ║
+ * ╠══════════════════════════════════════════════════════════════╣
+ * ║  v1.1: en el detalle de cada persona se agregan dos tarjetas   ║
+ * ║  nuevas — "🔎 Diagnóstico" (RV/RF vs. targets de su Config,    ║
+ * ║  TIR de RF vs. objetivo, y alertas de concentración por        ║
+ * ║  emisor tomadas de su hoja Renta_Fija) y "📦 Principales       ║
+ * ║  posiciones" (top 8 de su hoja Posiciones por % de cartera,    ║
+ * ║  con resultado). Todo sigue siendo de solo lectura.            ║
  * ╠══════════════════════════════════════════════════════════════╣
  * ║  Panel de SOLO LECTURA para ver, desde el celular, un resumen  ║
  * ║  de varias planillas de monitor_iol.js a la vez (una por       ║
@@ -99,25 +106,34 @@ function _leerPersonas() {
 // Columna B = valor — no hace falta saber el número de fila de cada cosa,
 // alcanza con buscar por el texto exacto de la etiqueta. Así este panel
 // no se rompe si el otro script agrega o reordena filas de Portfolio.
-function _mapaPortfolio(spreadsheetId) {
+function _abrirSS(spreadsheetId) {
   try {
-    const ss    = SpreadsheetApp.openById(spreadsheetId);
-    const sheet = ss.getSheetByName('Portfolio');
-    if (!sheet) return { error: 'Esa planilla no tiene una hoja "Portfolio".' };
-
-    const datos = sheet.getDataRange().getValues();
-    const mapa  = {};
-    datos.forEach(fila => {
-      const label = String(fila[0] || '').trim();
-      if (label) mapa[label] = fila[1];
-    });
-    mapa.__url = ss.getUrl();
-    return mapa;
+    return { ss: SpreadsheetApp.openById(spreadsheetId) };
   } catch (e) {
     // Motivo típico: la planilla no fue compartida con esta cuenta, o el
     // ID en Config está mal copiado.
     return { error: 'No se pudo abrir (¿está compartida con tu cuenta? ¿el ID es correcto?): ' + e.message };
   }
+}
+
+function _mapaPortfolioDesdeSS(ss) {
+  const sheet = ss.getSheetByName('Portfolio');
+  if (!sheet) return { error: 'Esa planilla no tiene una hoja "Portfolio".' };
+
+  const datos = sheet.getDataRange().getValues();
+  const mapa  = {};
+  datos.forEach(fila => {
+    const label = String(fila[0] || '').trim();
+    if (label) mapa[label] = fila[1];
+  });
+  mapa.__url = ss.getUrl();
+  return mapa;
+}
+
+function _mapaPortfolio(spreadsheetId) {
+  const { ss, error } = _abrirSS(spreadsheetId);
+  if (error) return { error };
+  return _mapaPortfolioDesdeSS(ss);
 }
 
 function _fmtUSD(v) {
@@ -129,6 +145,116 @@ function _fmtUSD(v) {
 function _fmtPct(v) {
   if (typeof v !== 'number') return v || '—';
   return (v * 100).toFixed(2) + '%';
+}
+
+// ─────────────────────────────────────────────
+// DIAGNÓSTICO + COMPOSICIÓN — leen Config/Renta_Fija/Posiciones de la
+// planilla ajena (mismo patrón que _mapaPortfolio: por nombre de columna,
+// no por número de fila/columna fijo, para no romperse si esas hojas
+// cambian de orden).
+// ─────────────────────────────────────────────
+function _leerConfigMap(ss) {
+  const sheet = ss.getSheetByName('Config');
+  if (!sheet) return {};
+  const mapa = {};
+  sheet.getDataRange().getValues().slice(1).forEach(f => {
+    const param = String(f[0] || '').trim();
+    if (param) mapa[param] = f[1];
+  });
+  return mapa;
+}
+
+function _diagnostico(ss, m) {
+  const cfg = _leerConfigMap(ss);
+  const out = { items: [], concentraciones: [] };
+
+  const targetRV = cfg['Target Renta Variable'];
+  const targetRF = cfg['Target Renta Fija'];
+  const umbral   = typeof cfg['Umbral Rebalanceo Min'] === 'number' ? cfg['Umbral Rebalanceo Min'] : 0.03;
+  const rv = m['% Renta Variable'];
+  const rf = m['% Renta Fija'];
+
+  if (typeof targetRV === 'number' && typeof rv === 'number') {
+    const diff = rv - targetRV;
+    out.items.push({
+      ok: Math.abs(diff) <= umbral,
+      texto: `Renta Variable: ${_fmtPct(rv)} (target ${_fmtPct(targetRV)})`,
+      detalle: Math.abs(diff) <= umbral ? 'Alineado' : (diff > 0 ? `${_fmtPct(diff)} por encima del target` : `${_fmtPct(-diff)} por debajo del target`),
+    });
+  }
+  if (typeof targetRF === 'number' && typeof rf === 'number') {
+    const diff = rf - targetRF;
+    out.items.push({
+      ok: Math.abs(diff) <= umbral,
+      texto: `Renta Fija: ${_fmtPct(rf)} (target ${_fmtPct(targetRF)})`,
+      detalle: Math.abs(diff) <= umbral ? 'Alineado' : (diff > 0 ? `${_fmtPct(diff)} por encima del target` : `${_fmtPct(-diff)} por debajo del target`),
+    });
+  }
+
+  const tirRF = m['TIR Renta Fija'];
+  const objTirRF = cfg['Objetivo TIR Renta Fija'];
+  if (typeof tirRF === 'number' && typeof objTirRF === 'number') {
+    out.items.push({
+      ok: tirRF >= objTirRF,
+      texto: `TIR Renta Fija: ${_fmtPct(tirRF)} (objetivo ${_fmtPct(objTirRF)})`,
+      detalle: tirRF >= objTirRF ? 'Supera objetivo' : 'Por debajo del objetivo',
+    });
+  }
+
+  const sheetRF = ss.getSheetByName('Renta_Fija');
+  if (sheetRF) {
+    const datos = sheetRF.getDataRange().getValues().slice(1);
+    const vistos = new Set();
+    datos.forEach(f => {
+      const emisor = String(f[3] || '').trim();
+      const pctRF  = f[9];
+      const flag   = String(f[11] || '');
+      if (emisor && flag.indexOf('⚠') !== -1 && !vistos.has(emisor)) {
+        vistos.add(emisor);
+        out.concentraciones.push({ emisor, pct: pctRF });
+      }
+    });
+  }
+
+  return out;
+}
+
+function _topPosiciones(ss, n) {
+  const sheet = ss.getSheetByName('Posiciones');
+  if (!sheet) return [];
+  const datos = sheet.getDataRange().getValues().slice(1);
+  return datos
+    .map(f => ({ ticker: f[0], pct: f[13], valor: f[6], gpPct: f[8] }))
+    .filter(p => p.ticker && typeof p.pct === 'number')
+    .sort((a, b) => b.pct - a.pct)
+    .slice(0, n);
+}
+
+function _renderDiagnostico(diag) {
+  if (diag.items.length === 0 && diag.concentraciones.length === 0) return '';
+  let out = '<div class="card"><h2>🔎 Diagnóstico</h2>';
+  diag.items.forEach(it => {
+    out += `<div class="metric-row"><span class="metric-label">${it.ok ? '✅' : '⚠️'} ${it.texto}</span>` +
+           `<span class="metric-value ${it.ok ? 'pos' : 'warn2'}">${it.detalle}</span></div>`;
+  });
+  diag.concentraciones.forEach(c => {
+    out += `<div class="metric-row"><span class="metric-label">⚠️ Concentración en ${c.emisor}</span>` +
+           `<span class="metric-value warn2">${_fmtPct(c.pct)} de RF</span></div>`;
+  });
+  out += '</div>';
+  return out;
+}
+
+function _renderComposicion(top) {
+  if (top.length === 0) return '';
+  let out = '<div class="card"><h2>📦 Principales posiciones</h2>';
+  top.forEach(p => {
+    const gClass = typeof p.gpPct === 'number' ? (p.gpPct >= 0 ? 'pos' : 'neg') : '';
+    out += `<div class="metric-row"><span class="metric-label">${p.ticker} · ${_fmtPct(p.pct)}</span>` +
+           `<span class="metric-value ${gClass}">${_fmtUSD(p.valor)} (${_fmtPct(p.gpPct)})</span></div>`;
+  });
+  out += '</div>';
+  return out;
 }
 
 // ─────────────────────────────────────────────
@@ -177,6 +303,7 @@ function _layout(contenido) {
   .dist-labels { display:flex; justify-content:space-between; font-size:11px; color:#9aa0a6; margin-top:4px; }
   .footer-link { display:block; text-align:center; margin-top:8px; font-size:13px; color:#8ab4f8; }
   .warn { color:#f2a94e; font-size:13px; }
+  .warn2 { color:#f2a94e; font-weight:600; }
 </style></head><body>${contenido}</body></html>`;
 }
 
@@ -227,7 +354,11 @@ function _renderResumen(personas) {
 }
 
 function _renderDetalle(p) {
-  const m = _mapaPortfolio(p.id);
+  const { ss, error } = _abrirSS(p.id);
+  if (error) {
+    return `<a class="back" href="?">← Volver</a><div class="card"><span class="warn">⚠️ ${error}</span></div>`;
+  }
+  const m = _mapaPortfolioDesdeSS(ss);
   if (m.error) {
     return `<a class="back" href="?">← Volver</a><div class="card"><span class="warn">⚠️ ${m.error}</span></div>`;
   }
@@ -259,6 +390,10 @@ function _renderDetalle(p) {
     out += `<div class="metric-row"><span class="metric-label">${label.replace(' (USD)', '')}</span><span class="metric-value">${disp}</span></div>`;
   });
   out += `</div>${_distBar(m['% Renta Variable'], m['% Renta Fija'], m['% Renta Mixta / FCI'])}`;
+
+  out += _renderDiagnostico(_diagnostico(ss, m));
+  out += _renderComposicion(_topPosiciones(ss, 8));
+
   out += `<a class="footer-link" href="${m.__url}" target="_blank">Abrir planilla completa de ${p.nombre} →</a>`;
 
   return out;
