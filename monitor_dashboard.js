@@ -1,8 +1,13 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║         MONITOR CONSOLIDADO — Dashboard multi-cuenta          ║
- * ║         Google Apps Script — v1.1                              ║
+ * ║         Google Apps Script — v1.2                              ║
  * ╠══════════════════════════════════════════════════════════════╣
+ * ║  v1.2: tarjeta "📈 Evolución" — gráfico del valor de la cartera ║
+ * ║  en el tiempo, con cada aporte (▲) y extracción (▼) marcada.    ║
+ * ║  Lee la hoja "Evolucion" que monitor_iol.js v3.53+ va           ║
+ * ║  completando sola; si esa hoja no existe o está vacía, la       ║
+ * ║  tarjeta no aparece (no rompe nada en planillas viejas).        ║
  * ║  v1.1: en el detalle de cada persona se agregan dos tarjetas   ║
  * ║  nuevas — "🔎 Diagnóstico" (RV/RF vs. targets de su Config,    ║
  * ║  TIR de RF vs. objetivo, y alertas de concentración por        ║
@@ -230,6 +235,65 @@ function _topPosiciones(ss, n) {
     .slice(0, n);
 }
 
+// ─────────────────────────────────────────────
+// EVOLUCIÓN — gráfico con la hoja "Evolucion" que monitor_iol.js v3.53+
+// va completando (una fila por día: valor total + aportes/extracciones).
+// Si esa hoja no existe todavía o está vacía (persona con el script
+// viejo, o recién actualizado y nunca corrió "Actualizar Todo" ni
+// "Cargar Evolución Histórica"), esta sección simplemente no aparece.
+// ─────────────────────────────────────────────
+function _renderEvolucion(ss) {
+  const sh = ss.getSheetByName('Evolucion');
+  if (!sh || sh.getLastRow() < 2) return '';
+
+  const datos = sh.getDataRange().getValues().slice(1)
+    .filter(f => f[0] && typeof f[1] === 'number')
+    .map(f => ({ fecha: (f[0] instanceof Date) ? f[0] : new Date(f[0]), valor: f[1], aporte: f[2] || 0, retiro: f[3] || 0 }))
+    .sort((a, b) => a.fecha - b.fecha);
+  if (datos.length === 0) return '';
+
+  const filas = datos.map(d => {
+    const y = d.fecha.getFullYear(), m = d.fecha.getMonth(), day = d.fecha.getDate();
+    let anot = 'null', anotTxt = 'null';
+    if (d.aporte > 0) {
+      anot = "'▲'";
+      anotTxt = `'Aporte ${_fmtUSD(d.aporte)}'`;
+    } else if (d.retiro > 0) {
+      anot = "'▼'";
+      anotTxt = `'Extracción ${_fmtUSD(d.retiro)}'`;
+    }
+    return `[new Date(${y},${m},${day}),${Math.round(d.valor)},${anot},${anotTxt}]`;
+  }).join(',');
+
+  return `<div class="card">
+    <h2>📈 Evolución</h2>
+    <div class="metric-row" style="border:none;"><span class="metric-label">▲ aporte · ▼ extracción (pasá el dedo/mouse sobre el punto)</span></div>
+    <div id="chart_evol" style="width:100%;height:220px;"></div>
+    <script src="https://www.gstatic.com/charts/loader.js"></script>
+    <script>
+      google.charts.load('current', {packages:['corechart']});
+      google.charts.setOnLoadCallback(function () {
+        var data = new google.visualization.DataTable();
+        data.addColumn('date', 'Fecha');
+        data.addColumn('number', 'Valor (USD)');
+        data.addColumn({type:'string', role:'annotation'});
+        data.addColumn({type:'string', role:'annotationText'});
+        data.addRows([${filas}]);
+        var options = {
+          backgroundColor: 'transparent',
+          colors: ['#5b8def'],
+          legend: { position: 'none' },
+          chartArea: { left: 55, right: 10, top: 10, bottom: 30, width: '100%', height: '75%' },
+          hAxis: { textStyle: { color: '#9aa0a6', fontSize: 10 }, gridlines: { color: '#2a2d34' } },
+          vAxis: { textStyle: { color: '#9aa0a6', fontSize: 10 }, gridlines: { color: '#2a2d34' } },
+          annotations: { textStyle: { color: '#e8e8e8', fontSize: 10 }, stem: { color: '#9aa0a6' } },
+        };
+        new google.visualization.LineChart(document.getElementById('chart_evol')).draw(data, options);
+      });
+    </script>
+  </div>`;
+}
+
 function _renderDiagnostico(diag) {
   if (diag.items.length === 0 && diag.concentraciones.length === 0) return '';
   let out = '<div class="card"><h2>🔎 Diagnóstico</h2>';
@@ -391,6 +455,7 @@ function _renderDetalle(p) {
   });
   out += `</div>${_distBar(m['% Renta Variable'], m['% Renta Fija'], m['% Renta Mixta / FCI'])}`;
 
+  out += _renderEvolucion(ss);
   out += _renderDiagnostico(_diagnostico(ss, m));
   out += _renderComposicion(_topPosiciones(ss, 8));
 

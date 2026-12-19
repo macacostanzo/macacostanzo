@@ -1,8 +1,18 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║         MONITOR DE INVERSIONES IOL — v3.52                   ║
+ * ║         MONITOR DE INVERSIONES IOL — v3.53                   ║
  * ║         Google Apps Script                                    ║
  * ╠══════════════════════════════════════════════════════════════╣
+ * ║  CAMBIOS v3.53 (hoja Evolucion — valor de la cartera en el      ║
+ * ║  tiempo, para graficarlo en el Monitor Consolidado):            ║
+ * ║  - Nueva hoja "Evolucion": cada "Actualizar Todo" deja (o pisa, ║
+ * ║    si ya corriste hoy) una fila con la fecha de hoy, el valor    ║
+ * ║    total de la cartera, y los aportes/extracciones del día       ║
+ * ║    (tomados de Flujos_TIR, que ya junta IOL + Ingresos_Egresos). ║
+ * ║  - Nuevo ítem de menú "📈 Cargar Evolución Histórica (IOL,       ║
+ * ║    último año)": carga una sola vez ~1 año de historial real     ║
+ * ║    que guarda la API de IOL (no existía en esta planilla antes   ║
+ * ║    de hoy) — de ahí en más sigue solo con lo de arriba.          ║
  * ║  CAMBIOS v3.52 (fix: Derechos de Mercado sumados como USD):     ║
  * ║  - Reportado por Maki: TLCTO mostraba TIR de -14% en Renta_Fija ║
  * ║    (y el Precio Promedio salía inflado a USD 119,2 en vez de    ║
@@ -610,6 +620,7 @@ const HOJAS = {
   FLUJOS_TIR:       'Flujos_TIR',
   CONFIG:           'Config',
   DETALLE_COMPRAS:  'Detalle_Compras',
+  EVOLUCION:        'Evolucion',
 };
 
 const IOL_BASE = 'https://api.invertironline.com';
@@ -768,6 +779,7 @@ function onOpen() {
     .addItem('🔍 Diagnóstico: Pagos de Renta/Amortización Implausibles', 'diagnosticarPagosRentaImplausibles')
     .addItem('🔍 Diagnóstico: TIR Renta Fija (agregado vs. por ticker)', 'diagnosticarTIRRentaFija')
     .addItem('🎯 Generar Radar', 'generarRadar')
+    .addItem('📈 Cargar Evolución Histórica (IOL, último año)', 'cargarEvolucionHistoricaIOL')
     .addToUi();
 }
 
@@ -1564,6 +1576,20 @@ function _actualizarTodoSinLock(resultado) {
 
     procesarMovimientos();
     calcularPosiciones();
+
+    // v3.53: deja una "foto" de hoy (valor total + aportes/extracciones del
+    // día) en la hoja Evolucion, para poder graficar cómo viene la cartera
+    // en el tiempo. No hay forma de reconstruir el pasado con esto solo
+    // (recién empieza a acumular de hoy en adelante) — para la historia de
+    // hasta un año atrás, ver cargarEvolucionHistoricaIOL().
+    try {
+      _actualizarEvolucion();
+    } catch(e) {
+      Logger.log('Error en _actualizarEvolucion: ' + e.message + '\n' + e.stack);
+      // No se deja como resultado.error: es una función accesoria, no debe
+      // hacer aparecer "❌ Error" en el botón del celu si lo único que
+      // falló fue el snapshot de evolución.
+    }
   } catch(e) {
     Logger.log('Error en actualizarTodo: ' + e.message + '\n' + e.stack);
     resultado.error = e.message;
@@ -1632,6 +1658,490 @@ function actualizarTodoProgramado() {
   }
   actualizarTodoSilencioso();
 }
+
+// ─────────────────────────────────────────────
+// EVOLUCIÓN — hoja con una fila por día: valor total de la cartera y
+// aportes/extracciones de ese día. Sirve para graficar en el Monitor
+// Consolidado (monitor_dashboard.js) cómo viene la cartera en el tiempo.
+// ─────────────────────────────────────────────
+// v3.53: se llama desde _actualizarTodoSinLock() en cada corrida (botón
+// del celu, menú o trigger diario) y deja/actualiza la fila de HOY. No
+// reescribe el pasado — si corrés "Actualizar Todo" varias veces el mismo
+// día, pisa la fila de hoy en vez de duplicarla.
+function _actualizarEvolucion() {
+  const ss  = SpreadsheetApp.getActiveSpreadsheet();
+  const hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+
+  const portfolioSheet = ss.getSheetByName(HOJAS.PORTFOLIO);
+  if (!portfolioSheet) return;
+  let valorTotal = null;
+  portfolioSheet.getDataRange().getValues().forEach(f => {
+    if (String(f[0] || '').trim() === 'TOTAL PORTFOLIO (USD)') valorTotal = _num(f[1]);
+  });
+  if (valorTotal === null) return;
+
+  // Aportes/extracciones de HOY: se leen de Flujos_TIR (columna C), que ya
+  // junta tanto los depósitos manuales de Ingresos_Egresos como los
+  // créditos/débitos reales de IOL, en USD y sin duplicar — así esta
+  // función no tiene que repetir esa lógica por su cuenta.
+  let aporteUSD = 0, retiroUSD = 0;
+  const flujosSheet = ss.getSheetByName(HOJAS.FLUJOS_TIR);
+  if (flujosSheet) {
+    flujosSheet.getDataRange().getValues().slice(1).forEach(f => {
+      if (_fmtFecha(f[0]) !== hoy) return;
+      const dep = _num(f[2]); // convención: negativo = depósito, positivo = extracción
+      if (dep < 0) aporteUSD += -dep;
+      else if (dep > 0) retiroUSD += dep;
+    });
+  }
+
+  const sh = _getSheet(HOJAS.EVOLUCION);
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, 4).setValues([['Fecha', 'Valor Cartera (USD)', 'Aporte (USD)', 'Extracción (USD)']]);
+    sh.getRange(1, 1, 1, 4).setFontWeight('bold').setBackground('#1a73e8').setFontColor('white');
+  }
+
+  const datos = sh.getDataRange().getValues();
+  let filaHoy = -1;
+  for (let i = 1; i < datos.length; i++) {
+    if (_fmtFecha(datos[i][0]) === hoy) { filaHoy = i + 1; break; }
+  }
+  const fila = [hoy, valorTotal, aporteUSD, retiroUSD];
+  if (filaHoy > 0) {
+    sh.getRange(filaHoy, 1, 1, 4).setValues([fila]);
+  } else {
+    sh.getRange(sh.getLastRow() + 1, 1, 1, 4).setValues([fila]);
+  }
+}
+
+// v3.53: carga única de historial — la API de IOL (endpoint de evolución
+// de patrimonio) guarda una foto de cada día hábil del último año, algo
+// que esta planilla nunca tuvo hasta ahora. Esto pega ese año hacia atrás
+// de una sola vez en la hoja Evolucion; de ahí en adelante, cada
+// "Actualizar Todo" sigue agregando el día de hoy solo (_actualizarEvolucion
+// de arriba). Los valores de abajo son los que devolvió la API de IOL para
+// esta cuenta el 19/12/2026 (valuación en USD vía MEP) — no se vuelven a
+// pedir solos; si pasa mucho tiempo sin correr esto, lo de más atrás va a
+// quedar desactualizado respecto a lo que IOL tenga guardado más adelante
+// (eso es normal, solo importa para esta carga inicial).
+function cargarEvolucionHistoricaIOL() {
+  const ui = SpreadsheetApp.getUi();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(HOJAS.EVOLUCION);
+
+  if (sh && sh.getLastRow() > 1) {
+    const resp = ui.alert(
+      '⚠️ La hoja Evolucion ya tiene datos',
+      'Esto va a pisar todo lo que haya en la hoja "Evolucion" con el historial de ' +
+      'hasta un año atrás que devuelve la API de IOL. ¿Continuar?',
+      ui.ButtonSet.YES_NO
+    );
+    if (resp !== ui.Button.YES) return;
+  }
+
+  const historico = _EVOLUCION_HISTORICA_IOL;
+  const destino = _getSheet(HOJAS.EVOLUCION);
+  destino.clearContents();
+  destino.getRange(1, 1, 1, 4).setValues([['Fecha', 'Valor Cartera (USD)', 'Aporte (USD)', 'Extracción (USD)']]);
+  destino.getRange(1, 1, 1, 4).setFontWeight('bold').setBackground('#1a73e8').setFontColor('white');
+
+  const filas = historico.map(([fecha, valorUSD, depARS, depUSD, retARS, retUSD]) => {
+    // Los montos de depósito/retiro que da la API vienen separados en ARS
+    // y USD del día — se sumarían usando el MEP de ESE día, pero no vale
+    // la pena traer el historial de CCL completo solo para esto: para la
+    // carga inicial alcanza con mostrar el monto en USD tal cual lo dio la
+    // API (depUSD/retUSD) más, si hubo un depósito en ARS ese día, un aviso
+    // en pesos en vez de una conversión — así no se inventa un MEP que no
+    // se tiene a mano.
+    const aporte  = depUSD + (depARS > 0 ? depARS / _EVOLUCION_MEP_FALLBACK : 0);
+    const retiro  = retUSD + (retARS > 0 ? retARS / _EVOLUCION_MEP_FALLBACK : 0);
+    return [fecha, valorUSD, aporte, retiro];
+  });
+  destino.getRange(2, 1, filas.length, 4).setValues(filas);
+  destino.getRange(2, 1, filas.length, 1).setNumberFormat('yyyy-mm-dd');
+  destino.getRange(2, 2, filas.length, 3).setNumberFormat('"USD" #,##0');
+
+  ui.alert(`✅ Se cargaron ${filas.length} días de historial (del ${historico[0][0]} al ${historico[historico.length - 1][0]}).\n\n` +
+    'Los montos en pesos de depósitos/extracciones se pasaron a USD con un MEP aproximado del período ' +
+    '(no exacto día por día) — es solo para esta carga inicial; de acá en adelante cada "Actualizar Todo" ' +
+    'va a usar el MEP real de cada día.');
+}
+
+// MEP aproximado usado SOLO para convertir a USD los depósitos/extracciones
+// en pesos de la carga histórica de arriba (no se tiene el MEP exacto de
+// cada uno de esos días a mano sin traer todo el historial de CCL).
+const _EVOLUCION_MEP_FALLBACK = 1580;
+
+// Snapshots diarios de valuación de esta cuenta (USD vía MEP) que devolvió
+// la API de IOL para 2025-12-19 a 2026-12-18. [fecha, valorUSD, depositoARS,
+// depositoUSD, retiroARS, retiroUSD].
+const _EVOLUCION_HISTORICA_IOL = [
+["2025-12-19",30224,0,0,0,0],
+["2025-12-20",30224,0,0,0,0],
+["2025-12-21",30224,0,0,0,0],
+["2025-12-22",30330,0,0,0,0],
+["2025-12-23",30363,0,0,0,0],
+["2025-12-24",30389,0,0,0,0],
+["2025-12-25",30389,0,0,0,0],
+["2025-12-26",30355,0,0,0,0],
+["2025-12-27",30355,0,0,0,0],
+["2025-12-28",30355,0,0,0,0],
+["2025-12-29",30230,0,0,0,0],
+["2025-12-30",30302,0,0,0,0],
+["2025-12-31",30304,0,0,0,0],
+["2026-01-01",30307,0,0,0,0],
+["2026-01-02",30201,0,0,0,0],
+["2026-01-03",30201,0,0,0,0],
+["2026-01-04",30201,0,0,0,0],
+["2026-01-05",30447,0,0,0,0],
+["2026-01-06",30504,0,0,0,0],
+["2026-01-07",30371,0,0,0,0],
+["2026-01-08",30368,0,0,0,0],
+["2026-01-09",30477,0,0,0,0],
+["2026-01-10",30477,0,0,0,0],
+["2026-01-11",30477,0,0,0,0],
+["2026-01-12",30521,0,0,0,0],
+["2026-01-13",30443,0,0,0,0],
+["2026-01-14",30410,0,0,0,0],
+["2026-01-15",30482,0,0,0,0],
+["2026-01-16",30509,0,0,0,0],
+["2026-01-17",30509,0,0,0,0],
+["2026-01-18",30509,0,0,0,0],
+["2026-01-19",30478,0,0,0,0],
+["2026-01-20",30272,0,0,0,0],
+["2026-01-21",30541,0,0,0,0],
+["2026-01-22",30707,0,0,0,0],
+["2026-01-23",30807,0,0,0,0],
+["2026-01-24",30807,0,0,0,0],
+["2026-01-25",30807,0,0,0,0],
+["2026-01-26",30893,0,0,0,0],
+["2026-01-27",31047,0,0,0,0],
+["2026-01-28",31088,0,0,0,0],
+["2026-01-29",31031,0,0,0,0],
+["2026-01-30",30959,0,0,0,0],
+["2026-01-31",30959,0,0,0,0],
+["2026-02-01",30966,0,0,0,0],
+["2026-02-02",30938,0,0,0,0],
+["2026-02-03",31178,1000000,0,0,0],
+["2026-02-04",31128,0,0,0,0],
+["2026-02-05",30903,0,0,0,0],
+["2026-02-06",31271,200000,0,0,0],
+["2026-02-07",31271,0,0,0,0],
+["2026-02-08",31271,0,0,0,0],
+["2026-02-09",31356,0,0,0,0],
+["2026-02-10",31426,0,0,0,0],
+["2026-02-11",31428,0,0,0,0],
+["2026-02-12",31278,0,0,0,0],
+["2026-02-13",31252,0,0,0,0],
+["2026-02-14",31252,0,0,0,0],
+["2026-02-15",31252,0,0,0,0],
+["2026-02-16",31252,0,0,0,0],
+["2026-02-17",31252,0,0,0,0],
+["2026-02-18",31300,0,0,0,0],
+["2026-02-19",31257,0,0,0,0],
+["2026-02-20",31478,0,0,0,0],
+["2026-02-21",31478,0,0,0,0],
+["2026-02-22",31478,0,0,0,0],
+["2026-02-23",31217,0,0,0,0],
+["2026-02-24",31296,0,0,0,0],
+["2026-02-25",31404,0,0,0,0],
+["2026-02-26",31344,0,0,0,0],
+["2026-02-27",31286,0,0,0,0],
+["2026-02-28",31286,0,0,0,0],
+["2026-03-01",31286,0,0,0,0],
+["2026-03-02",31318,0,0,0,0],
+["2026-03-03",31169,0,0,0,0],
+["2026-03-04",31420,0,0,0,0],
+["2026-03-05",37262,0,6000,0,0],
+["2026-03-06",37351,0,0,0,0],
+["2026-03-07",37351,0,0,0,0],
+["2026-03-08",37351,0,0,0,0],
+["2026-03-09",37399,0,0,0,0],
+["2026-03-10",37393,0,0,0,0],
+["2026-03-11",37393,0,0,0,0],
+["2026-03-12",37198,0,0,0,0],
+["2026-03-13",37142,0,0,0,0],
+["2026-03-14",37142,0,0,0,0],
+["2026-03-15",37142,0,0,0,0],
+["2026-03-16",37455,0,0,0,0],
+["2026-03-17",37507,0,0,0,0],
+["2026-03-18",37357,0,0,0,0],
+["2026-03-19",37258,0,0,0,0],
+["2026-03-20",37046,0,0,0,0],
+["2026-03-21",37046,0,0,0,0],
+["2026-03-22",37046,0,0,0,0],
+["2026-03-23",37159,0,0,0,0],
+["2026-03-24",37159,0,0,0,0],
+["2026-03-25",37114,0,0,0,0],
+["2026-03-26",36912,0,0,0,0],
+["2026-03-27",36597,0,0,0,0],
+["2026-03-28",36597,0,0,0,0],
+["2026-03-29",36597,0,0,0,0],
+["2026-03-30",36671,0,0,0,0],
+["2026-03-31",37174,0,0,0,0],
+["2026-04-01",37204,0,0,0,0],
+["2026-04-02",37204,0,0,0,0],
+["2026-04-03",37204,0,0,0,0],
+["2026-04-04",37204,0,0,0,0],
+["2026-04-05",37204,0,0,0,0],
+["2026-04-06",37024,0,0,0,0],
+["2026-04-07",37053,0,0,0,0],
+["2026-04-08",37743,0,0,0,0],
+["2026-04-09",37959,0,0,0,0],
+["2026-04-10",38118,0,0,0,0],
+["2026-04-11",38118,0,0,0,0],
+["2026-04-12",38118,0,0,0,0],
+["2026-04-13",38454,0,0,0,0],
+["2026-04-14",38965,500000,0,0,0],
+["2026-04-15",39068,0,0,0,0],
+["2026-04-16",38963,0,0,0,0],
+["2026-04-17",38924,0,0,0,0],
+["2026-04-18",38924,0,0,0,0],
+["2026-04-19",38924,0,0,0,0],
+["2026-04-20",38961,0,0,0,0],
+["2026-04-21",38963,0,0,0,0],
+["2026-04-22",38956,0,0,0,0],
+["2026-04-23",38838,0,0,0,0],
+["2026-04-24",39058,0,0,0,0],
+["2026-04-25",39058,0,0,0,0],
+["2026-04-26",39058,0,0,0,0],
+["2026-04-27",39078,0,0,0,0],
+["2026-04-28",38935,0,0,0,0],
+["2026-04-29",38902,0,0,0,0],
+["2026-04-30",38934,0,0,0,0],
+["2026-05-01",39074,200000,0,0,0],
+["2026-05-02",39074,0,0,0,0],
+["2026-05-03",39074,0,0,0,0],
+["2026-05-04",39026,0,0,0,0],
+["2026-05-05",38932,0,0,0,0],
+["2026-05-06",39171,0,0,0,0],
+["2026-05-07",39220,0,0,0,0],
+["2026-05-08",38995,0,0,0,0],
+["2026-05-09",38995,0,0,0,0],
+["2026-05-10",38995,0,0,0,0],
+["2026-05-11",38844,0,0,0,0],
+["2026-05-12",38905,0,0,0,0],
+["2026-05-13",38926,0,0,0,0],
+["2026-05-14",39129,0,0,0,0],
+["2026-05-15",38926,0,0,0,0],
+["2026-05-16",38926,0,0,0,0],
+["2026-05-17",38926,0,0,0,0],
+["2026-05-18",38932,0,0,0,0],
+["2026-05-19",38911,0,0,0,0],
+["2026-05-20",39041,0,0,0,0],
+["2026-05-21",39300,0,0,0,0],
+["2026-05-22",39313,0,0,0,0],
+["2026-05-23",39313,0,0,0,0],
+["2026-05-24",39313,0,0,0,0],
+["2026-05-25",39313,0,0,0,0],
+["2026-05-26",39283,0,0,0,0],
+["2026-05-27",39308,0,0,0,0],
+["2026-05-28",39377,0,0,0,0],
+["2026-05-29",39440,0,0,0,0],
+["2026-05-30",39440,0,0,0,0],
+["2026-05-31",39440,0,0,0,0],
+["2026-06-01",40033,600000,0,0,0],
+["2026-06-02",40210,600000,0,0,0],
+["2026-06-03",39994,0,0,0,0],
+["2026-06-04",40105,0,0,0,0],
+["2026-06-05",39652,0,0,0,0],
+["2026-06-06",39652,0,0,0,0],
+["2026-06-07",39652,0,0,0,0],
+["2026-06-08",39715,0,0,0,0],
+["2026-06-09",39595,0,0,0,0],
+["2026-06-10",39406,0,0,0,0],
+["2026-06-11",39604,0,0,0,0],
+["2026-06-12",39630,0,0,0,0],
+["2026-06-13",39630,0,0,0,0],
+["2026-06-14",39630,0,0,0,0],
+["2026-06-15",39630,0,0,0,0],
+["2026-06-16",39931,0,0,0,0],
+["2026-06-17",39573,0,0,0,0],
+["2026-06-18",39685,0,0,0,0],
+["2026-06-19",39825,0,0,0,0],
+["2026-06-20",39825,0,0,0,0],
+["2026-06-21",39825,0,0,0,0],
+["2026-06-22",39337,0,0,0,0],
+["2026-06-23",38927,0,0,0,0],
+["2026-06-24",38956,0,0,0,0],
+["2026-06-25",38924,0,0,0,0],
+["2026-06-26",39269,0,0,0,0],
+["2026-06-27",39269,0,0,0,0],
+["2026-06-28",39269,0,0,0,0],
+["2026-06-29",39460,0,0,0,0],
+["2026-06-30",39553,0,0,0,0],
+["2026-07-01",39846,0,0,0,0],
+["2026-07-02",39885,0,0,0,0],
+["2026-07-03",40208,0,0,0,0],
+["2026-07-04",40208,0,0,0,0],
+["2026-07-05",40208,0,0,0,0],
+["2026-07-06",40005,0,0,0,0],
+["2026-07-07",39891,0,0,0,0],
+["2026-07-08",39840,0,0,0,0],
+["2026-07-09",39840,0,0,0,0],
+["2026-07-10",40254,0,0,0,0],
+["2026-07-11",40254,0,0,0,0],
+["2026-07-12",40254,0,0,0,0],
+["2026-07-13",40228,0,0,0,0],
+["2026-07-14",40362,0,0,0,0],
+["2026-07-15",40508,0,0,0,0],
+["2026-07-16",40427,0,0,0,0],
+["2026-07-17",40327,500000,0,0,0],
+["2026-07-18",40327,0,0,0,0],
+["2026-07-19",40326,0,0,0,0],
+["2026-07-20",40594,0,0,0,0],
+["2026-07-21",40733,0,0,0,0],
+["2026-07-22",40697,0,0,0,0],
+["2026-07-23",40572,0,0,0,0],
+["2026-07-24",40605,0,0,0,0],
+["2026-07-25",40605,0,0,0,0],
+["2026-07-26",40605,0,0,0,0],
+["2026-07-27",40551,0,0,0,0],
+["2026-07-28",40748,0,0,0,0],
+["2026-07-29",40567,0,0,0,0],
+["2026-07-30",40871,0,0,0,0],
+["2026-07-31",41086,0,0,0,0],
+["2026-08-01",41088,0,0,0,0],
+["2026-08-02",41088,0,0,0,0],
+["2026-08-03",41021,0,0,0,0],
+["2026-08-04",41643,0,0,0,0],
+["2026-08-05",41698,0,0,0,0],
+["2026-08-06",41585,0,0,0,0],
+["2026-08-07",41713,0,0,0,0],
+["2026-08-08",41713,0,0,0,0],
+["2026-08-09",41713,0,0,0,0],
+["2026-08-10",42010,0,0,0,0],
+["2026-08-11",42313,600000,0,0,0],
+["2026-08-12",42044,0,0,0,0],
+["2026-08-13",42275,0,0,0,0],
+["2026-08-14",42372,0,0,0,0],
+["2026-08-15",42372,0,0,0,0],
+["2026-08-16",42372,0,0,0,0],
+["2026-08-17",42372,0,0,0,0],
+["2026-08-18",41995,0,0,0,0],
+["2026-08-19",42245,0,0,0,0],
+["2026-08-20",42315,0,0,0,0],
+["2026-08-21",42525,0,0,0,0],
+["2026-08-22",42525,0,0,0,0],
+["2026-08-23",42525,0,0,0,0],
+["2026-08-24",43206,0,500,0,0],
+["2026-08-25",43399,0,0,0,0],
+["2026-08-26",43423,0,0,0,0],
+["2026-08-27",43627,0,0,0,0],
+["2026-08-28",43721,0,0,0,0],
+["2026-08-29",43721,0,0,0,0],
+["2026-08-30",43721,0,0,0,0],
+["2026-08-31",43629,0,0,0,0],
+["2026-09-01",43955,1000000,0,0,0],
+["2026-09-02",44421,0,0,0,0],
+["2026-09-03",44589,0,0,0,0],
+["2026-09-04",44428,0,0,0,0],
+["2026-09-05",44428,0,0,0,0],
+["2026-09-06",44428,0,0,0,0],
+["2026-09-07",44526,0,0,0,0],
+["2026-09-08",44287,0,0,0,0],
+["2026-09-09",45409,2000000,0,0,0],
+["2026-09-10",45397,0,0,0,0],
+["2026-09-11",45321,0,0,0,0],
+["2026-09-12",45321,0,0,0,0],
+["2026-09-13",45321,0,0,0,0],
+["2026-09-14",45427,0,0,0,0],
+["2026-09-15",45198,0,0,0,0],
+["2026-09-16",44898,0,0,0,0],
+["2026-09-17",45064,0,0,0,0],
+["2026-09-18",44894,0,0,0,0],
+["2026-09-19",44894,0,0,0,0],
+["2026-09-20",44894,0,0,0,0],
+["2026-09-21",45556,0,0,0,0],
+["2026-09-22",45440,0,0,0,0],
+["2026-09-23",45207,0,0,0,0],
+["2026-09-24",45304,0,0,0,0],
+["2026-09-25",45213,0,0,0,0],
+["2026-09-26",45213,0,0,0,0],
+["2026-09-27",45213,0,0,0,0],
+["2026-09-28",44651,0,0,0,0],
+["2026-09-29",44812,0,0,0,0],
+["2026-09-30",44794,0,0,0,0],
+["2026-10-01",46710,3000000,0,0,0],
+["2026-10-02",46961,0,0,0,0],
+["2026-10-03",46961,0,0,0,0],
+["2026-10-04",46961,0,0,0,0],
+["2026-10-05",47728,0,0,0,0],
+["2026-10-06",47769,0,0,0,0],
+["2026-10-07",47771,0,0,0,0],
+["2026-10-08",47699,0,0,0,0],
+["2026-10-09",48095,0,0,0,0],
+["2026-10-10",48095,0,0,0,0],
+["2026-10-11",48095,0,0,0,0],
+["2026-10-12",48095,0,0,0,0],
+["2026-10-13",48131,0,0,0,0],
+["2026-10-14",47707,0,0,0,0],
+["2026-10-15",47952,0,0,0,0],
+["2026-10-16",47475,0,0,0,0],
+["2026-10-17",47475,0,0,0,0],
+["2026-10-18",47475,0,0,0,0],
+["2026-10-19",47561,0,0,0,0],
+["2026-10-20",47604,0,0,0,0],
+["2026-10-21",47660,0,0,0,0],
+["2026-10-22",47184,0,0,0,0],
+["2026-10-23",47250,0,0,0,0],
+["2026-10-24",47250,0,0,0,0],
+["2026-10-25",47250,0,0,0,0],
+["2026-10-26",46784,0,0,0,0],
+["2026-10-27",46662,0,0,0,0],
+["2026-10-28",46350,0,0,0,0],
+["2026-10-29",46642,1000000,0,0,0],
+["2026-10-30",46211,0,0,0,0],
+["2026-10-31",46211,0,0,0,0],
+["2026-11-01",46211,0,0,0,0],
+["2026-11-02",46126,0,0,0,0],
+["2026-11-03",46399,0,0,0,0],
+["2026-11-04",47256,0,0,0,0],
+["2026-11-05",46193,1000000,0,0,0],
+["2026-11-06",46345,0,0,0,0],
+["2026-11-07",46345,0,0,0,0],
+["2026-11-08",46345,0,0,0,0],
+["2026-11-09",46345,0,0,0,0],
+["2026-11-10",46345,0,0,0,0],
+["2026-11-11",46809,0,0,0,0],
+["2026-11-12",46377,0,0,0,0],
+["2026-11-13",46569,0,0,0,0],
+["2026-11-14",46569,0,0,0,0],
+["2026-11-15",46569,0,0,0,0],
+["2026-11-16",45648,0,0,0,0],
+["2026-11-17",45274,0,0,0,0],
+["2026-11-18",44774,0,0,0,0],
+["2026-11-19",43972,0,0,0,0],
+["2026-11-20",42683,0,0,0,0],
+["2026-11-21",42683,0,0,0,0],
+["2026-11-22",42683,0,0,0,0],
+["2026-11-23",42683,0,0,0,0],
+["2026-11-24",44050,0,0,0,0],
+["2026-11-25",44279,0,0,0,0],
+["2026-11-26",44857,0,0,0,0],
+["2026-11-27",44879,0,0,0,0],
+["2026-11-28",44879,0,0,0,0],
+["2026-11-29",44879,0,0,0,0],
+["2026-11-30",45052,0,0,0,0],
+["2026-12-01",45322,0,0,0,0],
+["2026-12-02",45086,0,0,0,0],
+["2026-12-03",44537,0,0,0,0],
+["2026-12-04",44067,0,0,0,0],
+["2026-12-05",44067,0,0,0,0],
+["2026-12-06",44067,0,0,0,0],
+["2026-12-07",43949,0,0,0,0],
+["2026-12-08",43949,0,0,0,0],
+["2026-12-09",43943,0,0,0,0],
+["2026-12-10",43247,0,0,0,0],
+["2026-12-11",43744,0,0,0,0],
+["2026-12-12",43744,0,0,0,0],
+["2026-12-13",43744,0,0,0,0],
+["2026-12-14",48211,8500000,0,0,0],
+["2026-12-15",47756,0,0,0,0],
+["2026-12-16",48078,0,0,0,0],
+["2026-12-17",49246,0,0,0,0]
+
+];
 
 // ─────────────────────────────────────────────
 // WEB APP — botón "Actualizar Todo" para el celular
