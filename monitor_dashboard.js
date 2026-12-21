@@ -1,8 +1,12 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║         MONITOR CONSOLIDADO — Dashboard multi-cuenta          ║
- * ║         Google Apps Script — v1.2                              ║
+ * ║         Google Apps Script — v1.3                              ║
  * ╠══════════════════════════════════════════════════════════════╣
+ * ║  v1.3: fix — la tarjeta de Evolución dejaba la página en        ║
+ * ║  blanco (Google Charts usa document.write, que dentro del       ║
+ * ║  sandbox del Web App puede borrar todo lo ya renderizado).      ║
+ * ║  Reemplazada por un SVG armado a mano, sin librerías externas.  ║
  * ║  v1.2: tarjeta "📈 Evolución" — gráfico del valor de la cartera ║
  * ║  en el tiempo, con cada aporte (▲) y extracción (▼) marcada.    ║
  * ║  Lee la hoja "Evolucion" que monitor_iol.js v3.53+ va           ║
@@ -242,6 +246,13 @@ function _topPosiciones(ss, n) {
 // viejo, o recién actualizado y nunca corrió "Actualizar Todo" ni
 // "Cargar Evolución Histórica"), esta sección simplemente no aparece.
 // ─────────────────────────────────────────────
+// v1.3: se había armado con Google Charts (loader.js + google.charts.load),
+// pero esa librería usa document.write() en algunos casos — dentro del
+// sandbox de un Web App de Apps Script eso puede borrar TODA la página ya
+// renderizada, dejándola en blanco (confirmado: a Maki le pasó justo en
+// esta tarjeta). Se reemplaza por un SVG armado a mano del lado del
+// servidor — sin ninguna librería externa ni <script> de por medio, no
+// puede volver a romper la página así.
 function _renderEvolucion(ss) {
   const sh = ss.getSheetByName('Evolucion');
   if (!sh || sh.getLastRow() < 2) return '';
@@ -250,48 +261,48 @@ function _renderEvolucion(ss) {
     .filter(f => f[0] && typeof f[1] === 'number')
     .map(f => ({ fecha: (f[0] instanceof Date) ? f[0] : new Date(f[0]), valor: f[1], aporte: f[2] || 0, retiro: f[3] || 0 }))
     .sort((a, b) => a.fecha - b.fecha);
-  if (datos.length === 0) return '';
+  if (datos.length < 2) return ''; // con un solo punto no hay línea que trazar
 
-  const filas = datos.map(d => {
-    const y = d.fecha.getFullYear(), m = d.fecha.getMonth(), day = d.fecha.getDate();
-    let anot = 'null', anotTxt = 'null';
+  const W = 600, H = 220, PAD_L = 60, PAD_R = 10, PAD_T = 16, PAD_B = 8;
+  const innerW = W - PAD_L - PAD_R, innerH = H - PAD_T - PAD_B;
+
+  const valores = datos.map(d => d.valor);
+  const minV = Math.min.apply(null, valores), maxV = Math.max.apply(null, valores);
+  const rango = (maxV - minV) || 1;
+
+  const x = i => PAD_L + (innerW * i) / (datos.length - 1);
+  const y = v => PAD_T + innerH - ((v - minV) / rango) * innerH;
+
+  const puntos = datos.map((d, i) => `${x(i).toFixed(1)},${y(d.valor).toFixed(1)}`).join(' ');
+
+  const marcadores = datos.map((d, i) => {
+    const cx = x(i).toFixed(1), cy = y(d.valor).toFixed(1);
     if (d.aporte > 0) {
-      anot = "'▲'";
-      anotTxt = `'Aporte ${_fmtUSD(d.aporte)}'`;
-    } else if (d.retiro > 0) {
-      anot = "'▼'";
-      anotTxt = `'Extracción ${_fmtUSD(d.retiro)}'`;
+      return `<circle cx="${cx}" cy="${cy}" r="4" fill="#5ec98f"><title>${_fmtFechaCorta(d.fecha)} · Aporte ${_fmtUSD(d.aporte)}</title></circle>`;
     }
-    return `[new Date(${y},${m},${day}),${Math.round(d.valor)},${anot},${anotTxt}]`;
-  }).join(',');
+    if (d.retiro > 0) {
+      return `<circle cx="${cx}" cy="${cy}" r="4" fill="#e8685c"><title>${_fmtFechaCorta(d.fecha)} · Extracción ${_fmtUSD(d.retiro)}</title></circle>`;
+    }
+    return '';
+  }).join('');
+
+  const primero = datos[0], ultimo = datos[datos.length - 1];
 
   return `<div class="card">
     <h2>📈 Evolución</h2>
-    <div class="metric-row" style="border:none;"><span class="metric-label">▲ aporte · ▼ extracción (pasá el dedo/mouse sobre el punto)</span></div>
-    <div id="chart_evol" style="width:100%;height:220px;"></div>
-    <script src="https://www.gstatic.com/charts/loader.js"></script>
-    <script>
-      google.charts.load('current', {packages:['corechart']});
-      google.charts.setOnLoadCallback(function () {
-        var data = new google.visualization.DataTable();
-        data.addColumn('date', 'Fecha');
-        data.addColumn('number', 'Valor (USD)');
-        data.addColumn({type:'string', role:'annotation'});
-        data.addColumn({type:'string', role:'annotationText'});
-        data.addRows([${filas}]);
-        var options = {
-          backgroundColor: 'transparent',
-          colors: ['#5b8def'],
-          legend: { position: 'none' },
-          chartArea: { left: 55, right: 10, top: 10, bottom: 30, width: '100%', height: '75%' },
-          hAxis: { textStyle: { color: '#9aa0a6', fontSize: 10 }, gridlines: { color: '#2a2d34' } },
-          vAxis: { textStyle: { color: '#9aa0a6', fontSize: 10 }, gridlines: { color: '#2a2d34' } },
-          annotations: { textStyle: { color: '#e8e8e8', fontSize: 10 }, stem: { color: '#9aa0a6' } },
-        };
-        new google.visualization.LineChart(document.getElementById('chart_evol')).draw(data, options);
-      });
-    </script>
+    <div class="metric-row" style="border:none;"><span class="metric-label">${_fmtFechaCorta(primero.fecha)} — ${_fmtFechaCorta(ultimo.fecha)} · ` +
+      `<span style="color:#5ec98f">●</span> aporte · <span style="color:#e8685c">●</span> extracción (tocá un punto para el detalle)</span></div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+      <text x="${PAD_L}" y="${PAD_T - 4}" fill="#9aa0a6" font-size="10">${_fmtUSD(maxV)}</text>
+      <text x="${PAD_L}" y="${PAD_T + innerH + 2}" fill="#9aa0a6" font-size="10">${_fmtUSD(minV)}</text>
+      <polyline points="${puntos}" fill="none" stroke="#5b8def" stroke-width="2" />
+      ${marcadores}
+    </svg>
   </div>`;
+}
+
+function _fmtFechaCorta(d) {
+  return Utilities.formatDate(d, Session.getScriptTimeZone(), 'dd/MM/yy');
 }
 
 function _renderDiagnostico(diag) {
