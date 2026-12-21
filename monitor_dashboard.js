@@ -336,6 +336,16 @@ function _renderComposicion(top) {
 // WEB APP
 // ─────────────────────────────────────────────
 function doGet(e) {
+  // Diagnóstico temporal: abrí la URL con "?test=1" al final (ej.
+  // .../exec?test=1) para confirmar que el Web App en sí sirve contenido
+  // rápido, sin tocar ninguna planilla — si ESTO también se queda en
+  // blanco/no avanza, el problema es de red/navegador, no de este código.
+  if (e.parameter.test) {
+    return HtmlService.createHtmlOutput(_layout('<h1>✅ Funciona</h1><div class="card">Si ves esto, el Web App en sí anda bien.</div>'))
+      .setTitle('Monitor Consolidado — test')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
+
   const persona  = e.parameter.persona;
   const personas = _leerPersonas();
 
