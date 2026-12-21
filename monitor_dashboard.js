@@ -350,11 +350,16 @@ function doGet(e) {
   const personas = _leerPersonas();
 
   let contenido;
-  if (!persona) {
-    contenido = _renderResumen(personas);
-  } else {
-    const p = personas.find(x => x.nombre === persona);
-    contenido = p ? _renderDetalle(p) : '<div class="card">Persona no encontrada.</div>';
+  try {
+    if (!persona) {
+      contenido = _renderResumen(personas);
+    } else {
+      const p = personas.find(x => x.nombre === persona);
+      contenido = p ? _renderDetalle(p) : '<div class="card">Persona no encontrada.</div>';
+    }
+  } catch (err) {
+    contenido = `<a class="back" href="?">← Volver</a><div class="card"><span class="warn">⚠️ Error: ${err.message}</span><br><br>` +
+      `<span style="font-size:11px;color:#9aa0a6;">${(err.stack || '').toString().replace(/</g, '&lt;')}</span></div>`;
   }
 
   return HtmlService.createHtmlOutput(_layout(contenido))
