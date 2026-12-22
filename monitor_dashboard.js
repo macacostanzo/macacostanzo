@@ -1,8 +1,11 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║         MONITOR CONSOLIDADO — Dashboard multi-cuenta          ║
- * ║         Google Apps Script — v1.3                              ║
+ * ║         Google Apps Script — v1.4                              ║
  * ╠══════════════════════════════════════════════════════════════╣
+ * ║  v1.4: agrega un número de versión visible al pie de la página  ║
+ * ║  para confirmar que el navegador está mostrando el código       ║
+ * ║  recién desplegado y no una copia vieja en caché.                ║
  * ║  v1.3: fix — la tarjeta de Evolución dejaba la página en        ║
  * ║  blanco (Google Charts usa document.write, que dentro del       ║
  * ║  sandbox del Web App puede borrar todo lo ya renderizado).      ║
@@ -57,6 +60,7 @@
  */
 
 const CONFIG_SHEET = 'Config';
+const DASHBOARD_VERSION = 'v1.4';
 
 function onOpen() {
   SpreadsheetApp.getUi()
@@ -346,6 +350,35 @@ function doGet(e) {
       .addMetaTag('viewport', 'width=device-width, initial-scale=1');
   }
 
+  // Diagnóstico temporal #2: ".../exec?test2=1" — abre la planilla de
+  // Maki (primera persona de la Config) y muestra solo el mapa crudo de
+  // su hoja Portfolio, sin Diagnóstico/Composición/Evolución. Si esto
+  // también queda en blanco, el problema está en abrir la spreadsheet o
+  // en leer Portfolio; si esto funciona, el problema está en una de las
+  // tres secciones nuevas.
+  if (e.parameter.test2) {
+    let out = '<h1>🔧 Test 2</h1>';
+    try {
+      const personasT = _leerPersonas();
+      const pT = personasT[0];
+      out += `<div class="card">Persona: ${pT ? pT.nombre : '(ninguna en Config)'}</div>`;
+      if (pT) {
+        const { ss, error } = _abrirSS(pT.id);
+        if (error) {
+          out += `<div class="card">⚠️ ${error}</div>`;
+        } else {
+          const m = _mapaPortfolioDesdeSS(ss);
+          out += `<div class="card"><pre style="white-space:pre-wrap;font-size:11px;">${JSON.stringify(m, null, 2).replace(/</g, '&lt;')}</pre></div>`;
+        }
+      }
+    } catch (err) {
+      out += `<div class="card">⚠️ Excepción: ${err.message}<br><pre style="white-space:pre-wrap;font-size:10px;">${(err.stack || '').replace(/</g, '&lt;')}</pre></div>`;
+    }
+    return HtmlService.createHtmlOutput(_layout(out))
+      .setTitle('Monitor Consolidado — test2')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
+
   const persona  = e.parameter.persona;
   const personas = _leerPersonas();
 
@@ -394,7 +427,8 @@ function _layout(contenido) {
   .footer-link { display:block; text-align:center; margin-top:8px; font-size:13px; color:#8ab4f8; }
   .warn { color:#f2a94e; font-size:13px; }
   .warn2 { color:#f2a94e; font-weight:600; }
-</style></head><body>${contenido}</body></html>`;
+  .version { text-align:center; margin-top:18px; font-size:11px; color:#4a4d54; }
+</style></head><body>${contenido}<div class="version">${DASHBOARD_VERSION}</div></body></html>`;
 }
 
 function _distBar(pctRV, pctRF, pctRM) {
