@@ -1,7 +1,13 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║         MONITOR DE INVERSIONES IOL — v3.53                   ║
+ * ║         MONITOR DE INVERSIONES IOL — v3.54                   ║
  * ║         Google Apps Script                                    ║
+ * ╠══════════════════════════════════════════════════════════════╣
+ * ║  CAMBIOS v3.54: fix — la fila que agrega _actualizarEvolucion() ║
+ * ║  en cada "Actualizar Todo" no tenía el mismo formato "USD #.###" ║
+ * ║  que las filas del historial, y quedaba como número pelado      ║
+ * ║  (ej. "49764,90239" en vez de "USD 49.765"). También se         ║
+ * ║  redondean valorTotal/aporte/retiro antes de guardarlos.        ║
  * ╠══════════════════════════════════════════════════════════════╣
  * ║  CAMBIOS v3.53 (hoja Evolucion — valor de la cartera en el      ║
  * ║  tiempo, para graficarlo en el Monitor Consolidado):            ║
@@ -1706,12 +1712,14 @@ function _actualizarEvolucion() {
   for (let i = 1; i < datos.length; i++) {
     if (_fmtFecha(datos[i][0]) === hoy) { filaHoy = i + 1; break; }
   }
-  const fila = [hoy, valorTotal, aporteUSD, retiroUSD];
-  if (filaHoy > 0) {
-    sh.getRange(filaHoy, 1, 1, 4).setValues([fila]);
-  } else {
-    sh.getRange(sh.getLastRow() + 1, 1, 1, 4).setValues([fila]);
-  }
+  const fila = [hoy, Math.round(valorTotal), Math.round(aporteUSD), Math.round(retiroUSD)];
+  const filaDestino = filaHoy > 0 ? filaHoy : sh.getLastRow() + 1;
+  sh.getRange(filaDestino, 1, 1, 4).setValues([fila]);
+  // v3.54: mismo formato que usa cargarEvolucionHistoricaIOL() — sin esto,
+  // la fila de hoy quedaba como número pelado (ej. "49764,90239") en vez
+  // de "USD 49.765" como el resto de la hoja.
+  sh.getRange(filaDestino, 1).setNumberFormat('yyyy-mm-dd');
+  sh.getRange(filaDestino, 2, 1, 3).setNumberFormat('"USD" #,##0');
 }
 
 // v3.53: carga única de historial — la API de IOL (endpoint de evolución
